@@ -30,8 +30,7 @@ export function Chat({ friendId, friendName }: ChatProps) {
     const chatId = [user.uid, friendId].sort().join('_');
     const q = query(
       collection(db, 'chats'),
-      where('chatId', '==', chatId),
-      orderBy('timestamp', 'asc')
+      where('chatId', '==', chatId)
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -39,7 +38,22 @@ export function Chat({ friendId, friendName }: ChatProps) {
       snapshot.forEach((doc) => {
         newMessages.push({ id: doc.id, ...doc.data() } as Message);
       });
-      setMessages(newMessages);
+      
+      // Sort messages by timestamp in memory to avoid composite index requirement
+      const sortedMessages = newMessages.sort((a, b) => {
+        const timestampA = a.timestamp?.toDate?.() || new Date(a.timestamp || 0);
+        const timestampB = b.timestamp?.toDate?.() || new Date(b.timestamp || 0);
+        return timestampA.getTime() - timestampB.getTime();
+      });
+      
+      setMessages(sortedMessages);
+    }, (error) => {
+      console.error("Error in chat snapshot listener:", error);
+      
+      // Handle specific error cases
+      if (error.code === 'failed-precondition') {
+        console.warn('Database index not ready. Messages may not be in correct order.');
+      }
     });
 
     return () => unsubscribe();

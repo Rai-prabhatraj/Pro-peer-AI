@@ -58,26 +58,3 @@ export function Footer() {
     </footer>
   );
 }
-
-// Example using fetch to call the YouTube Data API v3
-const fetchActivities = async () => {
-  const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
-  const oauthToken = import.meta.env.VITE_YOUTUBE_OAUTH_TOKEN;
-
-  const response = await fetch(`https://www.googleapis.com/youtube/v3/activities?part=snippet,contentDetails&mine=true&key=${apiKey}`, {
-    headers: {
-      'Authorization': `Bearer ${oauthToken}`
-    }
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json();
-    console.error("Error fetching activities:", errorData);
-    return;
-  }
-
-  const data = await response.json();
-  console.log("Activities:", data);
-};
-
-fetchActivities();

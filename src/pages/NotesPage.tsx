@@ -33,12 +33,25 @@ export function NotesPage() {
   }
 
   const [savedNotes, setSavedNotes] = useState<Note[]>([])
+  const [selectedNote, setSelectedNote] = useState<Note | null>(null)
 
   useEffect(() => {
     if (user) {
       fetchNotes()
     }
   }, [user])
+
+  // Handle escape key to close modal
+  useEffect(() => {
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedNote) {
+        setSelectedNote(null)
+      }
+    }
+
+    document.addEventListener('keydown', handleEscape)
+    return () => document.removeEventListener('keydown', handleEscape)
+  }, [selectedNote])
 
   useEffect(() => {
     if (videoUrl) {
@@ -102,7 +115,8 @@ export function NotesPage() {
 
     try {
       console.log("[v0] Fetching notes for user:", user.uid)
-      const notesQuery = query(collection(db, "notes"), where("userId", "==", user.uid), orderBy("timestamp", "desc"))
+      // First, get all notes for the user without ordering
+      const notesQuery = query(collection(db, "notes"), where("userId", "==", user.uid))
 
       const querySnapshot = await getDocs(notesQuery)
       const notesData = querySnapshot.docs.map((doc) => ({
@@ -110,8 +124,15 @@ export function NotesPage() {
         ...doc.data(),
       })) as Note[]
 
-      setSavedNotes(notesData)
-      console.log("[v0] Successfully fetched", notesData.length, "notes")
+      // Sort the notes by timestamp in memory to avoid composite index requirement
+      const sortedNotes = notesData.sort((a, b) => {
+        const timestampA = a.timestamp?.toDate?.() || new Date(a.timestamp || 0)
+        const timestampB = b.timestamp?.toDate?.() || new Date(b.timestamp || 0)
+        return timestampB.getTime() - timestampA.getTime()
+      })
+
+      setSavedNotes(sortedNotes)
+      console.log("[v0] Successfully fetched", sortedNotes.length, "notes")
     } catch (err: any) {
       console.error("[v0] Error fetching notes:", err)
 
@@ -119,6 +140,8 @@ export function NotesPage() {
         setError("Permission denied. Please make sure you're logged in.")
       } else if (err.code === "unavailable") {
         setError("Database temporarily unavailable. Please try again later.")
+      } else if (err.code === "failed-precondition") {
+        setError("Database index not ready. Please try again in a few moments.")
       } else {
         setError("Failed to fetch saved notes. Please refresh the page.")
       }
@@ -458,29 +481,74 @@ export function NotesPage() {
           {savedNotes.length > 0 && (
             <div className="bg-[#B3D8A8]/10 backdrop-blur-lg rounded-xl p-6 border border-[#B3D8A8]/30 shadow-lg">
               <h2 className="text-xl font-semibold mb-4 text-[#B3D8A8]">Previously Generated Notes</h2>
-              <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {savedNotes.map((note) => (
                   <div
                     key={note.id}
-                    className="p-4 rounded-lg bg-[#B3D8A8]/5 border border-[#B3D8A8]/20 hover:bg-[#B3D8A8]/10 transition-colors"
+                    className="p-4 rounded-lg bg-[#B3D8A8]/5 border border-[#B3D8A8]/20 hover:bg-[#B3D8A8]/10 transition-all hover:scale-105 cursor-pointer"
+                    onClick={() => setSelectedNote(note)}
                   >
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="font-medium text-[#B3D8A8]">{note.videoTitle || "Notes"}</h3>
-                      <p className="text-xs text-[#B3D8A8]/70">{note.timestamp.toDate().toLocaleString()}</p>
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="font-medium text-[#B3D8A8] text-sm line-clamp-2">{note.videoTitle || "Notes"}</h3>
+                      <p className="text-xs text-[#B3D8A8]/70 ml-2">{note.timestamp.toDate().toLocaleDateString()}</p>
                     </div>
-                    <p className="text-xs text-[#B3D8A8]/70 mb-2 truncate">{note.videoUrl}</p>
-
-                    <div className="bg-[#B3D8A8]/5 rounded-lg border border-[#B3D8A8]/20">
-                      <div className="h-[200px] overflow-y-auto p-3 custom-scrollbar">
-                        <div className="markdown-body prose prose-invert prose-headings:text-[#B3D8A8] prose-a:text-[#B3D8A8] max-w-none prose-sm">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
-                            {note.notes}
-                          </ReactMarkdown>
-                        </div>
+                    <p className="text-xs text-[#B3D8A8]/70 mb-3 truncate">{note.videoUrl}</p>
+                    
+                    {/* Thumbnail preview - show first 150 characters */}
+                    <div className="bg-[#B3D8A8]/5 rounded-lg border border-[#B3D8A8]/20 p-3 h-24 overflow-hidden">
+                      <div className="text-xs text-[#B3D8A8]/80 line-clamp-4">
+                        {note.notes.substring(0, 150)}...
                       </div>
+                    </div>
+                    
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className="text-xs text-[#B3D8A8]/60">
+                        {Math.ceil(note.notes.length / 100)} min read
+                      </span>
+                      <button className="text-xs px-2 py-1 rounded bg-[#B3D8A8]/20 text-[#B3D8A8] hover:bg-[#B3D8A8]/30 transition-colors">
+                        View Full
+                      </button>
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Modal for viewing full note */}
+          {selectedNote && (
+            <div 
+              className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+              onClick={() => setSelectedNote(null)}
+            >
+              <div 
+                className="bg-[#1a1a1a] rounded-xl border border-[#B3D8A8]/30 max-w-4xl w-full max-h-[90vh] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="p-6 border-b border-[#B3D8A8]/20">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-semibold text-[#B3D8A8] mb-2">{selectedNote.videoTitle || "Notes"}</h2>
+                      <p className="text-sm text-[#B3D8A8]/70">{selectedNote.videoUrl}</p>
+                      <p className="text-xs text-[#B3D8A8]/60 mt-1">{selectedNote.timestamp.toDate().toLocaleString()}</p>
+                    </div>
+                    <button
+                      onClick={() => setSelectedNote(null)}
+                      className="text-[#B3D8A8] hover:text-white transition-colors"
+                    >
+                      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                <div className="p-6 overflow-y-auto max-h-[calc(90vh-120px)]">
+                  <div className="markdown-body prose prose-invert prose-headings:text-[#B3D8A8] prose-a:text-[#B3D8A8] max-w-none">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+                      {selectedNote.notes}
+                    </ReactMarkdown>
+                  </div>
+                </div>
               </div>
             </div>
           )}

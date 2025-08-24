@@ -5,7 +5,7 @@ import { useAuthStore } from '../lib/store';
 import { collection, addDoc, query, where, orderBy, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { generateContent } from '../lib/gemini'; // Import Groq API wrapper
+import { generateContent, generateFallbackResponse } from '../lib/gemini'; // Import Groq API wrapper
 
 interface Message {
   role: 'user' | 'assistant';
@@ -33,10 +33,10 @@ export function TutorPage() {
     if (!user) return;
 
     try {
+      // First, get all messages for the user without ordering
       const q = query(
         collection(db, 'tutorChats'),
-        where('userId', '==', user.uid),
-        orderBy('timestamp', 'asc')
+        where('userId', '==', user.uid)
       );
 
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -50,9 +50,22 @@ export function TutorPage() {
             timestamp: data.timestamp
           });
         });
-        setMessages(newMessages);
+        
+        // Sort messages by timestamp in memory to avoid composite index requirement
+        const sortedMessages = newMessages.sort((a, b) => {
+          const timestampA = a.timestamp?.toDate?.() || new Date(a.timestamp || 0);
+          const timestampB = b.timestamp?.toDate?.() || new Date(b.timestamp || 0);
+          return timestampA.getTime() - timestampB.getTime();
+        });
+        
+        setMessages(sortedMessages);
       }, (error) => {
         console.error("Error in snapshot listener:", error);
+        
+        // Handle specific error cases
+        if (error.code === 'failed-precondition') {
+          console.warn('Database index not ready. Messages may not be in correct order.');
+        }
       });
 
       return () => unsubscribe();
@@ -124,8 +137,14 @@ Provide a comprehensive explanation in the following format:
 [Brief summary highlighting **key terms** and main points]
 Remember to use **bold** formatting (with double asterisks) for important terms and concepts throughout the explanation.`;
 
-        // Call Groq API
-        const aiMessage = await generateContent(templatePrompt, chatHistory);
+        // Try to call Groq API, fallback to local response if API is not available
+        let aiMessage: string;
+        try {
+          aiMessage = await generateContent(templatePrompt, chatHistory);
+        } catch (apiError: any) {
+          console.warn('API not available, using fallback response:', apiError.message);
+          aiMessage = generateFallbackResponse(userMessage);
+        }
 
         await addDoc(collection(db, 'tutorChats'), {
           userId: user.uid,
@@ -135,15 +154,33 @@ Remember to use **bold** formatting (with double asterisks) for important terms 
         });
 
         setShowQuizPrompt(true);
-      } catch (error) {
+      } catch (error: any) {
         console.error('Groq API Error:', error);
-        throw error;
+        
+        // Provide specific error messages based on the error type
+        let errorMessage = "Sorry, I encountered an error. Please try again.";
+        
+        if (error.message?.includes('GROQ_API_KEY is not configured')) {
+          errorMessage = "AI tutor is not configured. Please contact support to set up the AI service.";
+        } else if (error.message?.includes('401') || error.message?.includes('403')) {
+          errorMessage = "Authentication error. Please check your API configuration.";
+        } else if (error.message?.includes('429')) {
+          errorMessage = "Rate limit exceeded. Please wait a moment and try again.";
+        } else if (error.message?.includes('500') || error.message?.includes('502') || error.message?.includes('503')) {
+          errorMessage = "AI service is temporarily unavailable. Please try again later.";
+        } else if (error.message?.includes('network') || error.message?.includes('fetch')) {
+          errorMessage = "Network error. Please check your internet connection and try again.";
+        }
+        
+        throw new Error(errorMessage);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Overall Error:', err);
+      
+      // Add error message to chat
       await addDoc(collection(db, 'tutorChats'), {
         userId: user.uid,
-        content: "Sorry, I encountered an error. Please try again.",
+        content: err.message || "Sorry, I encountered an error. Please try again.",
         role: 'assistant',
         timestamp: serverTimestamp()
       });

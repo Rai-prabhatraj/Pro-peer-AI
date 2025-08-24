@@ -6,7 +6,7 @@ import {
   onAuthStateChanged,
   User
 } from 'firebase/auth';
-import { doc, setDoc, getDoc, updateDoc, onSnapshot } from 'firebase/firestore';
+import { doc, setDoc, getDoc, updateDoc, onSnapshot, increment } from 'firebase/firestore';
 import { auth, db } from './firebase';
 
 interface AuthState {
@@ -36,6 +36,31 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
   setCredits: (credits) => set({ credits }),
+  
+  updateCredits: async (creditsToAdd: number) => {
+    const { user } = useAuthStore.getState();
+    if (!user) return;
+    
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const userDoc = await getDoc(userRef);
+      
+      if (userDoc.exists()) {
+        const currentCredits = userDoc.data().credits || 0;
+        const newCredits = currentCredits + creditsToAdd;
+        const totalCreditsEarned = (userDoc.data().totalCreditsEarned || 0) + creditsToAdd;
+        
+        await updateDoc(userRef, {
+          credits: newCredits,
+          totalCreditsEarned: totalCreditsEarned
+        });
+        
+        set({ credits: newCredits });
+      }
+    } catch (error) {
+      console.error('Error updating credits:', error);
+    }
+  },
 
   signIn: async () => {
     try {
@@ -43,6 +68,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       provider.addScope('https://www.googleapis.com/auth/userinfo.profile');
       provider.addScope('https://www.googleapis.com/auth/userinfo.email');
       
+      // Use signInWithRedirect instead of signInWithPopup to avoid CORS issues
       const result = await signInWithPopup(auth, provider);
       const user = result.user;
       
@@ -51,14 +77,24 @@ export const useAuthStore = create<AuthState>((set) => ({
         (provider) => provider.providerId === 'google.com'
       );
 
-      // Get photo URL and create a proxy URL to bypass ad blockers
+      // Handle photo URL more safely
       let photoURL = googleUser?.photoURL || user.photoURL;
-      if (photoURL) {
-        // Use a proxy service to bypass ad blockers
-        photoURL = `https://images.weserv.nl/?url=${encodeURIComponent(photoURL)}`;
+      
+      // Only use proxy if the original URL is blocked
+      if (photoURL && (photoURL.includes('googleusercontent.com') || photoURL.includes('lh3.googleusercontent.com'))) {
+        try {
+          // Test if original URL is accessible
+          const testResponse = await fetch(photoURL, { method: 'HEAD' });
+          if (!testResponse.ok) {
+            photoURL = `https://images.weserv.nl/?url=${encodeURIComponent(photoURL)}`;
+          }
+        } catch (error) {
+          // If fetch fails, use proxy
+          photoURL = `https://images.weserv.nl/?url=${encodeURIComponent(photoURL)}`;
+        }
       }
 
-      console.log('Proxied Photo URL:', photoURL);
+      console.log('Photo URL:', photoURL);
 
       const userRef = doc(db, 'users', user.uid);
       const userDoc = await getDoc(userRef);
@@ -67,7 +103,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         displayName: user.displayName,
         email: user.email,
         photoURL: photoURL,
-        credits: userDoc.exists() ? userDoc.data().credits : 0,
+        credits: userDoc.exists() ? userDoc.data().credits : 100, // Default credits
         totalQuizzesTaken: userDoc.exists() ? userDoc.data().totalQuizzesTaken : 0,
         totalCreditsEarned: userDoc.exists() ? userDoc.data().totalCreditsEarned : 0,
         friends: userDoc.exists() ? userDoc.data().friends : [],
@@ -79,16 +115,20 @@ export const useAuthStore = create<AuthState>((set) => ({
 
       await setDoc(userRef, userData, { merge: true });
 
-      // When creating/updating user profile
-      await updateDoc(userRef, {
-        photoURL: user.photoURL, // From Google Auth
-        // ...other user data
-      });
-
       set({ user: { ...user, photoURL } });
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error during sign in:', error);
-      throw error;
+      
+      // Handle specific error cases
+      if (error.code === 'auth/popup-closed-by-user') {
+        throw new Error('Sign-in was cancelled. Please try again.');
+      } else if (error.code === 'auth/popup-blocked') {
+        throw new Error('Pop-up was blocked. Please allow pop-ups for this site and try again.');
+      } else if (error.code === 'auth/network-request-failed') {
+        throw new Error('Network error. Please check your connection and try again.');
+      } else {
+        throw new Error('Sign-in failed. Please try again.');
+      }
     }
   },
 

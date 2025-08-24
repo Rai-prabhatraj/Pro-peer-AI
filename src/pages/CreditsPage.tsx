@@ -175,7 +175,7 @@ export function CreditsPage() {
       </div>
       
       {/* Global animation styles */}
-      <style jsx global>{`
+      <style>{`
         @keyframes pulse {
           0%, 100% { opacity: 0.2; }
           50% { opacity: 0.3; }

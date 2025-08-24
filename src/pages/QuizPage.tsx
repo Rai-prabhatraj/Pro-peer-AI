@@ -2,9 +2,10 @@ import { useState, useEffect } from "react";
 import { getQuizQuestions } from "../lib/quiz_gemini"; 
 import { db } from "../lib/firebase"; 
 import { collection, addDoc } from "firebase/firestore";
-import { Loader, CheckCircle, XCircle, RefreshCw, Info, ChevronDown, ChevronUp, Zap, BookOpen, Award } from "lucide-react";
+import { Loader, CheckCircle, XCircle, RefreshCw, Info, ChevronDown, ChevronUp, Zap, BookOpen, Award, Send } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useLocation } from 'react-router-dom';
+import { useAuthStore } from "../lib/store";
 
 function QuizPage() {
   const location = useLocation();
@@ -20,6 +21,10 @@ function QuizPage() {
   const [showExplanations, setShowExplanations] = useState({});
   const [generatingAnimation, setGeneratingAnimation] = useState(false);
   const [scoringInfo, setScoringInfo] = useState("");
+  const [quizSubmitted, setQuizSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [creditsEarned, setCreditsEarned] = useState(0);
+  const { user, updateCredits } = useAuthStore();
 
   useEffect(() => {
     if (location.state?.fromTutor) {
@@ -64,6 +69,8 @@ function QuizPage() {
     setShowAnswers({});
     setAnsweredQuestions({});
     setShowExplanations({});
+    setQuizSubmitted(false);
+    setCreditsEarned(0);
     setQuizStarted(true);
 
     try {
@@ -124,10 +131,14 @@ function QuizPage() {
     setShowAnswers({});
     setAnsweredQuestions({});
     setShowExplanations({});
+    setQuizSubmitted(false);
+    setCreditsEarned(0);
   };
 
   const generateNewQuiz = () => {
     // Keep the same parameters but generate new questions
+    setQuizSubmitted(false);
+    setCreditsEarned(0);
     startQuiz();
   };
 
@@ -141,6 +152,83 @@ function QuizPage() {
     setAnsweredQuestions({});
     setShowExplanations({});
     setQuizStarted(false);
+    setQuizSubmitted(false);
+    setCreditsEarned(0);
+  };
+
+  const submitQuiz = async () => {
+    if (!user) {
+      alert("Please log in to submit your quiz and earn credits.");
+      return;
+    }
+
+    if (Object.keys(selectedAnswers).length === 0) {
+      alert("Please answer at least one question before submitting.");
+      return;
+    }
+
+    setSubmitting(true);
+
+    try {
+      // Calculate credits based on score and level
+      let creditsToEarn = 0;
+      const { correct, total, percentage } = calculateScore();
+      
+      // Base credits for completing the quiz
+      creditsToEarn += 5;
+      
+      // Bonus credits based on performance
+      if (percentage >= 90) {
+        creditsToEarn += 10; // Perfect score bonus
+      } else if (percentage >= 80) {
+        creditsToEarn += 7; // Excellent bonus
+      } else if (percentage >= 70) {
+        creditsToEarn += 5; // Good bonus
+      } else if (percentage >= 60) {
+        creditsToEarn += 3; // Passing bonus
+      }
+      
+      // Level multiplier
+      switch(level) {
+        case "Beginner":
+          creditsToEarn = Math.round(creditsToEarn * 1);
+          break;
+        case "Intermediate":
+          creditsToEarn = Math.round(creditsToEarn * 1.5);
+          break;
+        case "Advanced":
+          creditsToEarn = Math.round(creditsToEarn * 2);
+          break;
+      }
+
+      // Update user credits
+      await updateCredits(creditsToEarn);
+      setCreditsEarned(creditsToEarn);
+
+      // Save quiz results to Firebase
+      await addDoc(collection(db, "quizResults"), {
+        userId: user.uid,
+        course,
+        topic,
+        level,
+        score: {
+          correct,
+          total,
+          percentage,
+          points: calculateScore().points
+        },
+        creditsEarned: creditsToEarn,
+        answers: selectedAnswers,
+        timestamp: new Date(),
+      });
+
+      setQuizSubmitted(true);
+    } catch (error) {
+      console.error("Error submitting quiz:", error);
+      alert("Failed to submit quiz. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const calculateScore = () => {
@@ -545,6 +633,85 @@ function QuizPage() {
                 ))}
               </div>
               
+              {/* Submit Quiz Section */}
+              {Object.keys(selectedAnswers).length > 0 && !quizSubmitted && (
+                <motion.div 
+                  className="mt-8 p-6 rounded-xl bg-gradient-to-r from-[#B3D8A8]/10 to-[#82A878]/10 backdrop-blur-lg border border-[#B3D8A8]/30 shadow-lg"
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.6 }}
+                >
+                  <div className="text-center mb-4">
+                    <h3 className="text-xl font-semibold text-[#B3D8A8] mb-2">Ready to Submit?</h3>
+                    <p className="text-gray-300">
+                      You've answered {Object.keys(selectedAnswers).length} out of {quizData.length} questions.
+                      Submit to earn credits based on your performance!
+                    </p>
+                  </div>
+                  
+                  <motion.button
+                    onClick={submitQuiz}
+                    disabled={submitting}
+                    className="w-full px-6 py-4 rounded-xl bg-gradient-to-r from-[#B3D8A8] to-[#82A878] text-black font-bold text-lg hover:opacity-90 transition-all duration-300 flex items-center justify-center space-x-2"
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader className="w-5 h-5 animate-spin" />
+                        <span>Submitting...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-5 h-5" />
+                        <span>Submit Quiz & Earn Credits</span>
+                      </>
+                    )}
+                  </motion.button>
+                </motion.div>
+              )}
+
+              {/* Quiz Results */}
+              {quizSubmitted && (
+                <motion.div 
+                  className="mt-8 p-6 rounded-xl bg-gradient-to-r from-green-500/10 to-blue-500/10 backdrop-blur-lg border border-green-500/30 shadow-lg"
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.5 }}
+                >
+                  <div className="text-center">
+                    <motion.div
+                      initial={{ scale: 0 }}
+                      animate={{ scale: 1 }}
+                      transition={{ delay: 0.2, type: "spring", stiffness: 200 }}
+                      className="w-16 h-16 mx-auto mb-4 rounded-full bg-green-500/20 flex items-center justify-center"
+                    >
+                      <Award className="w-8 h-8 text-green-400" />
+                    </motion.div>
+                    
+                    <h3 className="text-2xl font-bold text-green-400 mb-2">Quiz Submitted!</h3>
+                    <p className="text-gray-300 mb-4">
+                      Congratulations! You've earned <span className="font-bold text-yellow-400">{creditsEarned} credits</span> for completing this quiz.
+                    </p>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                      <div className="p-4 rounded-lg bg-black/20 border border-green-500/20">
+                        <p className="text-sm text-gray-400">Score</p>
+                        <p className="text-xl font-bold text-green-400">{score.correct}/{score.total}</p>
+                      </div>
+                      <div className="p-4 rounded-lg bg-black/20 border border-green-500/20">
+                        <p className="text-sm text-gray-400">Percentage</p>
+                        <p className="text-xl font-bold text-blue-400">{score.percentage}%</p>
+                      </div>
+                      <div className="p-4 rounded-lg bg-black/20 border border-green-500/20">
+                        <p className="text-sm text-gray-400">Credits Earned</p>
+                        <p className="text-xl font-bold text-yellow-400">+{creditsEarned}</p>
+                      </div>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+
               {/* Control buttons */}
               <motion.div 
                 className="flex flex-col md:flex-row space-y-3 md:space-y-0 md:space-x-4 mt-8"
